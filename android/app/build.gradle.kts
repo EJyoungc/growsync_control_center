@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.growsync_control_center"
+    namespace = "com.techlink360.growsync_control_center"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
