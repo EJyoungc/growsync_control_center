@@ -66,5 +66,11 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>GrowSync needs photo access to scan plant leaves with PlantNet.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>GrowSync needs camera access to capture plant leaf photos for scanning.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>GrowSync can use your location to load local OpenWeather farm forecasts.</string>
 </dict>
 </plist>

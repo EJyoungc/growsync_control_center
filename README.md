@@ -1,57 +1,63 @@
 # GrowSync Control Center
 
-A modern, responsive, and beautifully designed Flutter application to monitor and provision the GrowSync ESP32-C6 Smart Agriculture Controller via Bluetooth Low Energy (BLE).
+A cross-platform Flutter farm platform with Cultiveq-style glassmorphism UI — cultivation hubs, growth stats, weather insights, plant scan results — plus real GrowSync ESP32-C6 controller control over BLE and MQTT.
 
 ## Features
 
-- **Bluetooth LE Scanner:** Scan for and connect to nearby GrowSync controllers (with fallback logic using both platform and advertised names).
-- **Real-Time Telemetry:** View current sensor readings broadcasted from the device, including:
-  - Temperature (°C)
-  - Humidity (%)
-  - Water Pump State (On/Off toggle)
-  - Active Wi-Fi Connection Status & SSID
-- **Scheduled Irrigation Manager:** Setup and monitor automated watering plans.
-  - Set pump duration (Hours and Minutes).
-  - Set rest interval timers between active cycles.
-  - Apply startup delay offsets.
-  - Define loop repetition limits.
-  - Dynamically preview upcoming timelines calculated from local system time.
-  - Auto-resume tracking when the device undergoes power cycles.
-- **Asynchronous Wi-Fi Scanner & Provisioning:** Connect to the device, trigger remote RF scans, select from matching targets, and securely configure credentials over BLE.
-- **Factory Reset Hook:** Clear configuration settings and reboot the ESP32 to AP provisioning mode with one tap.
-- **Upcoming Expansions Dashboard:** Built-in beautiful placeholders for soon-to-come sensors:
-  - Soil Moisture (%)
-  - pH Level
-  - Soil NPK (Nitrogen, Phosphorus, Potassium)
-- **Responsive Layout:** Premium, slate-grey dark theme built on dynamic adaptive sizing.
+### Farm platform (demo data)
+- **Cultivation Hub** — glass hub cards with area and activity tags
+- **Growth / Stats** — total land, worker mix, crop progress rings, today activities
+- **Crop Overview** — weather analysis charts, AI weather insights, growth rate, health timeline
+- **Plant Scan** — scan result overlay, bug/bacterial detection cards, AI CTA
+- **Responsive shell** — floating glass nav; multi-column desktop layout
+
+### Hardware controllers (real)
+- **Bluetooth LE** — scan/connect GrowSync controllers, live temp/humidity/pump, irrigation schedule, Wi-Fi provisioning
+- **MQTT Cloud** — HiveMQ remote telemetry and pump control
 
 ## Architecture
 
-The app uses standard BLE communication patterns:
+```
+lib/
+  theme/ widgets/glass/ widgets/charts/ widgets/responsive/
+  data/models data/demo data/repositories
+  features/splash shell hubs stats crop_overview scan menu devices
+```
+
+BLE protocol (unchanged):
 - **Service UUID:** `4fafc201-1fb5-459e-8fcc-c5c9c331914b`
-- **Telemetry Characteristic:** `beb5483e-36e1-4688-b7f5-ea07361b26a8` (Read/Notify)
-- **Control Characteristic:** `beb5483e-36e1-4688-b7f5-ea07361b26a9` (Write)
+- **Telemetry:** `beb5483e-36e1-4688-b7f5-ea07361b26a8`
+- **Control:** `beb5483e-36e1-4688-b7f5-ea07361b26a9`
 
 ## Prerequisites
 
-- **Flutter SDK:** Ensure you have Flutter version 3.19 or higher installed.
-- **Platform Specifics:**
-  - **Android:** Min SDK version is configured to `21`. Requires Bluetooth Scanning & Connection permissions.
+- Flutter SDK 3.19+
+- Android min SDK 21 (Bluetooth permissions)
 
-## Getting Started
+## Live data APIs (free)
 
-1. Clone or navigate to the project directory.
-2. Install the dependencies:
-   ```bash
-   flutter pub get
-   ```
-3. Run the application on an emulator or a physical device:
-   ```bash
-   flutter run
-   ```
+Configure keys in **Menu → API Settings** (or `assets/config/api_keys.json`, or `--dart-define`):
+
+| Feature | API | Key |
+|---------|-----|-----|
+| Weather charts & insights | [OpenWeather](https://openweathermap.org/) Current + 5-day forecast | Free key required |
+| Growth estimates | [Open-Meteo](https://open-meteo.com/) | No key |
+| Location label | [Nominatim OSM](https://nominatim.org/) | No key |
+| Plant leaf scan | [PlantNet](https://my.plantnet.org/) | Free key required |
+
+Example (note: each define must be `NAME=value`):
+
+```bash
+flutter run -d windows --dart-define=OPENWEATHER_API_KEY=your_key --dart-define=PLANTNET_API_KEY=your_key
+```
+
+RapidAPI OpenWeather keys (containing `msh`) are also supported automatically.
+Or paste keys in **Menu → API Settings** / `assets/config/api_keys.json`.
 
 ## Dependencies
 
-- [flutter_blue_plus](https://pub.dev/packages/flutter_blue_plus) - Bluetooth Low Energy interface
-- [google_fonts](https://pub.dev/packages/google_fonts) - Outfit custom typography
-
+- `flutter_blue_plus` — BLE on Android, iOS, macOS, Linux, and Windows (patched WinRT plugin for VS2019)
+- `mqtt_client` — cloud control
+- `fl_chart` — weather & growth charts
+- `lucide_icons` — thin-stroke icons
+- `google_fonts` — Outfit typography

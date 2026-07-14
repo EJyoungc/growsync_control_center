@@ -43,3 +43,6 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local API secrets (use api_keys.example.json as template)
+/assets/config/api_keys.json

@@ -1,0 +1,3 @@
+cppwinrt_pkg/
+*.orig
+*.upstream
