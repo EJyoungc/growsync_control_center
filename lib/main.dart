@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:device_preview/device_preview.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mqtt_client/mqtt_client.dart';
+import 'package:mqtt_client/mqtt_server_client.dart';
 
 void main() {
   runApp(
@@ -107,7 +111,7 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
       if (mounted) {
         Navigator.pushReplacement(
           context,
-          MaterialPageRoute(builder: (_) => const MainGate()),
+          MaterialPageRoute(builder: (_) => const MainTabsScreen()),
         );
       }
     });
@@ -2023,3 +2027,643 @@ class _WifiConfigDialogState extends State<WifiConfigDialog> {
     );
   }
 }
+
+class MainTabsScreen extends StatefulWidget {
+  const MainTabsScreen({Key? key}) : super(key: key);
+
+  @override
+  State<MainTabsScreen> createState() => _MainTabsScreenState();
+}
+
+class _MainTabsScreenState extends State<MainTabsScreen> {
+  int _currentIndex = 0;
+
+  final List<Widget> _screens = [
+    const MainGate(),
+    const MqttDashboardScreen(),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: IndexedStack(
+        index: _currentIndex,
+        children: _screens,
+      ),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _currentIndex,
+        backgroundColor: const Color(0xFF0F172A),
+        selectedItemColor: const Color(0xFF10B981),
+        unselectedItemColor: const Color(0xFF64748B),
+        selectedLabelStyle: GoogleFonts.outfit(fontWeight: FontWeight.bold),
+        unselectedLabelStyle: GoogleFonts.outfit(),
+        onTap: (index) {
+          setState(() {
+            _currentIndex = index;
+          });
+        },
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.bluetooth),
+            label: 'BLE Local Control',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.cloud),
+            label: 'MQTT Remote Control',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class MqttDashboardScreen extends StatefulWidget {
+  const MqttDashboardScreen({Key? key}) : super(key: key);
+
+  @override
+  State<MqttDashboardScreen> createState() => _MqttDashboardScreenState();
+}
+
+class _MqttDashboardScreenState extends State<MqttDashboardScreen> {
+  final _serverController = TextEditingController();
+  final _portController = TextEditingController();
+  final _usernameController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _deviceIdController = TextEditingController(text: "1");
+
+  MqttServerClient? _client;
+  bool _connecting = false;
+  bool _connected = false;
+
+  // Real-time remote stats
+  double _temp = 0.0;
+  double _hum = 0.0;
+  bool _pump = false;
+  String _lastUpdate = "Never";
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMqttCredentials();
+  }
+
+  @override
+  void dispose() {
+    _disconnectMqtt();
+    super.dispose();
+  }
+
+  Future<void> _loadMqttCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _serverController.text = prefs.getString('mqtt_server') ?? '28179295773a4f9badc4933f58ae515e.s1.eu.hivemq.cloud';
+      _portController.text = prefs.getString('mqtt_port') ?? '8883';
+      _usernameController.text = prefs.getString('mqtt_user') ?? 'root360ej';
+      _passwordController.text = prefs.getString('mqtt_pass') ?? 'Root360ej';
+      _deviceIdController.text = prefs.getString('mqtt_device_id') ?? '1';
+    });
+  }
+
+  Future<void> _saveMqttCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('mqtt_server', _serverController.text);
+    await prefs.setString('mqtt_port', _portController.text);
+    await prefs.setString('mqtt_user', _usernameController.text);
+    await prefs.setString('mqtt_pass', _passwordController.text);
+    await prefs.setString('mqtt_device_id', _deviceIdController.text);
+  }
+
+  void _disconnectMqtt() {
+    if (_client != null) {
+      _client!.disconnect();
+      _client = null;
+    }
+    setState(() {
+      _connected = false;
+      _connecting = false;
+    });
+  }
+
+  Future<void> _connectMqtt() async {
+    if (_connecting) return;
+    
+    await _saveMqttCredentials();
+
+    setState(() {
+      _connecting = true;
+    });
+
+    final server = _serverController.text.trim();
+    final port = int.tryParse(_portController.text.trim()) ?? 1883;
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text.trim();
+    final devId = _deviceIdController.text.trim();
+
+    final clientId = 'growsync_client_${DateTime.now().millisecondsSinceEpoch}';
+    _client = MqttServerClient.withPort(server, clientId, port);
+
+    // Support TLS if port is standard secure SSL 8883
+    if (port == 8883) {
+      _client!.secure = true;
+      final securityContext = SecurityContext.defaultContext;
+      
+      // Let's Encrypt / HiveMQ Cloud uses ISRG Root X1 CA
+      const isrgRootX1 = '''
+-----BEGIN CERTIFICATE-----
+MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
+TzELMAkGA1UEBhMCVVMxKTAnBgNVBAoTIEludGVybmV0IFNlY3VyaXR5IFJlc2Vh
+cmNoIEdyb3VwMRUwEwYDVQQDEwxJU1JHIFJvb3QgWDEwHhcNMTUwNjA0MTEwNDM4
+WhcNMzUwNjA0MTEwNDM4WjBPMQswCQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJu
+ZXQgU2VjdXJpdHkgUmVzZWFyY2ggR3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBY
+MTCCAiIwDQYJKoZIhvcNAQEBBQADggIPADCCAgoCggIBAK3oJHP0FDfzm54rVygc
+h77ct984kIxuPOZXoHj3dcKi/vVqbvYATyjb3miGbESTtrFj/RQSa78f0uoxmyF+
+0TM8ukj13Xnfs7j/EvEhmkvBioZxaUpmZmyPfjxwv60pIgbz5MDmgK7iS4+3mX6U
+A5/TR5d8mUgjU+g4rk8Kb4Mu0UlXjIB0ttov0DiNewNwIRt18jA8+o+u3dpjq+sW
+T8KOEUt+zwvo/7V3LvSye0rgTBIlDHCNAymg4VMk7BPZ7hm/ELNKjD+Jo2FR3qyH
+B5T0Y3HsLuJvW5iB4YlcNHlsdu87kGJ55tukmi8mxdAQ4Q7e2RCOFvu396j3x+UC
+B5iPNgiV5+I3lg02dZ77DnKxHZu8A/lJBdiB3QW0KtZB6awBdpUKD9jf1b0SHzUv
+KBds0pjBqAlkd25HN7rOrFleaJ1/ctaJxQZBKT5ZPt0m9STJEadao0xAH0ahmbWn
+OlFuhjuefXKnEgV4We0+UXgVCwOPjdAvBbI+e0ocS3MFEvzG6uBQE3xDk3SzynTn
+jh8BCNAw1FtxNrQHusEwMFxIt4I7mKZ9YIqioymCzLq9gwQbooMDQaHWBfEbwrbw
+qHyGO0aoSCqI3Haadr8faqU9GY/rOPNk3sgrDQoo//fb4hVC1CLQJ13hef4Y53CI
+rU7m2Ys6xt0nUW7/vGT1M0NPAgMBAAGjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNV
+HRMBAf8EBTADAQH/MB0GA1UdDgQWBBR5tFnme7bl5AFzgAiIyBpY9umbbjANBgkq
+hkiG9w0BAQsFAAOCAgEAVR9YqbyyqFDQDLHYGmkgJykIrGF1XIpu+ILlaS/V9lZL
+ubhzEFnTIZd+50xx+7LSYK05qAvqFyFWhfFQDlnrzuBZ6brJFe+GnY+EgPbk6ZGQ
+3BebYhtF8GaV0nxvwuo77x/Py9auJ/GpsMiu/X1+mvoiBOv/2X/qkSsisRcOj/KK
+NFtY2PwByVS5uCbMiogziUwthDyC3+6WVwW6LLv3xLfHTjuCvjHIInNzktHCgKQ5
+ORAzI4JMPJ+GslWYHb4phowim57iaztXOoJwTdwJx4nLCgdNbOhdjsnvzqvHu7Ur
+TkXWStAmzOVyyghqpZXjFaH3pO3JLF+l+/+sKAIuvtd7u+Nxe5AW0wdeRlN8NwdC
+jNPElpzVmbUq4JUagEiuTDkHzsxHpFKVK7q4+63SM1N95R1NbdWhscdCb+ZAJzVc
+oyyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
+4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
+mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
+emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+''';
+      
+      try {
+        securityContext.setTrustedCertificatesBytes(utf8.encode(isrgRootX1));
+      } catch (_) {}
+      
+      _client!.securityContext = securityContext;
+      // Allow connection if handshake encounters root CA trust issues on mobile devices
+      _client!.onBadCertificate = (dynamic cert) => true;
+    }
+    
+    _client!.keepAlivePeriod = 20;
+    _client!.logging(on: true);
+    
+    // Force standard MQTT 3.1.1 protocol. HiveMQ Cloud drops older MQIsdp protocol connection attempts.
+    _client!.setProtocolV311();
+    
+    _client!.onDisconnected = () {
+      if (mounted) {
+        setState(() {
+          _connected = false;
+          _connecting = false;
+        });
+      }
+    };
+
+    final connMessage = MqttConnectMessage()
+        .withClientIdentifier(clientId)
+        .startClean()
+        .withWillQos(MqttQos.atLeastOnce);
+
+    if (username.isNotEmpty) {
+      connMessage.authenticateAs(username, password);
+    }
+    _client!.connectionMessage = connMessage;
+
+    try {
+      await _client!.connect(username, password);
+    } catch (e) {
+      print('MQTT Client exception - $e');
+      _disconnectMqtt();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('MQTT connection failed: $e')),
+        );
+      }
+      return;
+    }
+
+    if (_client!.connectionStatus!.state == MqttConnectionState.connected) {
+      print('MQTT client connected');
+      if (mounted) {
+        setState(() {
+          _connected = true;
+          _connecting = false;
+        });
+      }
+
+      // Subscribe to telemetry topic: "<DEVICE_ID>/status"
+      final topic = '$devId/status';
+      _client!.subscribe(topic, MqttQos.atMostOnce);
+      
+      _client!.updates!.listen((List<MqttReceivedMessage<MqttMessage>> c) {
+        final recMess = c[0].payload as MqttPublishMessage;
+        final payload = MqttPublishPayload.bytesToStringAsString(recMess.payload.message);
+
+        try {
+          final data = jsonDecode(payload) as Map<String, dynamic>;
+          if (mounted) {
+            setState(() {
+              _temp = (data['temperature'] as num?)?.toDouble() ?? 0.0;
+              _hum = (data['humidity'] as num?)?.toDouble() ?? 0.0;
+              _pump = data['pump_status'] == 'ON';
+              _lastUpdate = DateTime.now().toLocal().toString().substring(11, 19);
+            });
+          }
+        } catch (e) {
+          print('Payload parser error: $e');
+        }
+      });
+    } else {
+      print('MQTT client connection failed - status is ${_client!.connectionStatus}');
+      _disconnectMqtt();
+    }
+  }
+
+  void _publishPumpControl(bool turnOn) {
+    if (!_connected || _client == null) return;
+    
+    final devId = _deviceIdController.text.trim();
+    final topic = '$devId/pump/control';
+    final payload = turnOn ? 'ON' : 'OFF';
+
+    final builder = MqttClientPayloadBuilder();
+    builder.addString(payload);
+
+    _client!.publishMessage(topic, MqttQos.atLeastOnce, builder.payload!);
+    setState(() {
+      _pump = turnOn;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.of(context).size;
+    final isDesktop = size.width > 800;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          'MQTT Cloud Control',
+          style: GoogleFonts.outfit(fontWeight: FontWeight.bold),
+        ),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        actions: [
+          if (_connected)
+            IconButton(
+              icon: const Icon(Icons.link_off, color: Colors.redAccent),
+              onPressed: _disconnectMqtt,
+              tooltip: 'Disconnect Broker',
+            )
+        ],
+      ),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF0F172A), Color(0xFF1E293B)],
+          ),
+        ),
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20.0),
+            child: Center(
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 1200),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (!_connected) _buildConnectionPanel() else _buildDashboardPanel(isDesktop),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildConnectionPanel() {
+    return Card(
+      color: const Color(0xFF1E293B).withOpacity(0.6),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: Colors.white10),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(24.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'MQTT Server Configuration',
+              style: GoogleFonts.outfit(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Enter your credentials to link the Control Center app with the remote HiveMQ Cloud broker.',
+              style: GoogleFonts.outfit(fontSize: 14, color: const Color(0xFF94A3B8)),
+            ),
+            const SizedBox(height: 24),
+            TextField(
+              controller: _serverController,
+              decoration: const InputDecoration(
+                labelText: 'MQTT Server Host',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.dns),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: TextField(
+                    controller: _portController,
+                    decoration: const InputDecoration(
+                      labelText: 'Port',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.settings_ethernet),
+                    ),
+                    keyboardType: TextInputType.number,
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  flex: 3,
+                  child: TextField(
+                    controller: _deviceIdController,
+                    decoration: const InputDecoration(
+                      labelText: 'GrowSync Device ID',
+                      border: OutlineInputBorder(),
+                      prefixIcon: Icon(Icons.fingerprint),
+                    ),
+                    keyboardType: TextInputType.number,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _usernameController,
+              decoration: const InputDecoration(
+                labelText: 'Username',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.person),
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _passwordController,
+              decoration: const InputDecoration(
+                labelText: 'Password',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.lock),
+              ),
+              obscureText: true,
+            ),
+            const SizedBox(height: 24),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF10B981),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: _connecting
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                      )
+                    : const Icon(Icons.cloud_queue),
+                label: Text(
+                  _connecting ? 'Connecting...' : 'Connect to MQTT Broker',
+                  style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 16),
+                ),
+                onPressed: _connecting ? null : _connectMqtt,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDashboardPanel(bool isDesktop) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Device Header Card
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF0284C7), Color(0xFF0369A1)], // blue themed cloud card
+            ),
+            borderRadius: BorderRadius.circular(24),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF0284C7).withOpacity(0.3),
+                blurRadius: 20,
+                offset: const Offset(0, 10),
+              )
+            ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Remote Device ID: ${_deviceIdController.text.trim()}',
+                    style: GoogleFonts.outfit(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
+                      color: const Color(0xFFE0F2FE),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'MQTT Cloud Dashboard',
+                    style: GoogleFonts.outfit(
+                      fontSize: 26,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Last Status Update: $_lastUpdate',
+                    style: GoogleFonts.outfit(
+                      fontSize: 13,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ],
+              ),
+              // Pump Actuator Circle
+              Column(
+                children: [
+                  GestureDetector(
+                    onTap: () => _publishPumpControl(!_pump),
+                    child: Container(
+                      width: 80,
+                      height: 80,
+                      decoration: BoxDecoration(
+                        color: _pump ? Colors.white : Colors.black26,
+                        shape: BoxShape.circle,
+                        boxShadow: _pump
+                            ? [
+                                BoxShadow(
+                                  color: Colors.white.withOpacity(0.5),
+                                  blurRadius: 15,
+                                  spreadRadius: 2,
+                                )
+                              ]
+                            : null,
+                      ),
+                      child: Icon(
+                        Icons.power_settings_new,
+                        size: 40,
+                        color: _pump ? const Color(0xFF0284C7) : Colors.white60,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Pump: ${_pump ? "ON" : "OFF"}',
+                    style: GoogleFonts.outfit(
+                      fontSize: 14,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  )
+                ],
+              )
+            ],
+          ),
+        ),
+        const SizedBox(height: 32),
+        Text(
+          'Telemetry via Cloud Broker',
+          style: GoogleFonts.outfit(
+            fontSize: 20,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 16),
+        isDesktop
+            ? Row(
+                children: [
+                  Expanded(
+                    child: _buildCloudTelemetryCard(
+                      'Temperature',
+                      '${_temp.toStringAsFixed(1)} °C',
+                      Icons.thermostat,
+                      const Color(0xFFF59E0B),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: _buildCloudTelemetryCard(
+                      'Humidity',
+                      '${_hum.toStringAsFixed(1)} %',
+                      Icons.water_drop,
+                      const Color(0xFF3B82F6),
+                    ),
+                  ),
+                ],
+              )
+            : Column(
+                children: [
+                  _buildCloudTelemetryCard(
+                    'Temperature',
+                    '${_temp.toStringAsFixed(1)} °C',
+                    Icons.thermostat,
+                    const Color(0xFFF59E0B),
+                  ),
+                  const SizedBox(height: 16),
+                  _buildCloudTelemetryCard(
+                    'Humidity',
+                    '${_hum.toStringAsFixed(1)} %',
+                    Icons.water_drop,
+                    const Color(0xFF3B82F6),
+                  ),
+                ],
+              ),
+      ],
+    );
+  }
+
+  Widget _buildCloudTelemetryCard(String title, String value, IconData icon, Color color) {
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B).withOpacity(0.6),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(icon, color: color, size: 28),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  title,
+                  style: GoogleFonts.outfit(
+                    fontSize: 14,
+                    color: const Color(0xFF94A3B8),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  value,
+                  style: GoogleFonts.outfit(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
