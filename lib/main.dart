@@ -560,7 +560,7 @@ class _DeviceScanScreenState extends State<DeviceScanScreen> {
                                     ),
                                     const SizedBox(height: 4),
                                     Text(
-                                      'Version 1.1.0\nCreated by Techlink360',
+                                      'Version 1.0.2\nCreated by Techlink360',
                                       style: GoogleFonts.outfit(
                                         fontSize: 14,
                                         color: const Color(0xFF94A3B8),
